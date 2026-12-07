@@ -13,10 +13,9 @@ public class SilKitCanManager
 {
   private readonly SilKitEntity _silKitEntity;
   private readonly DataConverter _dc;
-  private readonly object _canBufferLock = new();
   private readonly object _canControllersLock = new();
   private Dictionary<uint /* vRefOut Tx_Data*/, ICanController> CanControllers { get; }
-  private SortedList<ulong /* timestamp */, Dictionary<uint /* vRef */, Dictionary<uint /* CAN id */, byte[]>>> CanBuffer { get; }
+  private BusFrameBuffer CanBuffer { get; }
 
   // default ctor if no CAN traffic to manage
   public SilKitCanManager()
@@ -24,7 +23,7 @@ public class SilKitCanManager
     _silKitEntity = null!;
     _dc = null!;
     CanControllers = new Dictionary<uint , ICanController>();
-    CanBuffer = new SortedList<ulong, Dictionary<uint, Dictionary<uint, byte[]>>>();
+    CanBuffer = new BusFrameBuffer();
   }
 
   public SilKitCanManager(SilKitEntity silKitEntity)
@@ -32,12 +31,7 @@ public class SilKitCanManager
     _silKitEntity = silKitEntity;
     _dc = new DataConverter();
 
-    CanBuffer = new SortedList<ulong, Dictionary<uint, Dictionary<uint, byte[]>>>();
-    if (_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized)
-    {
-      CanBuffer.Add(0, new Dictionary<uint, Dictionary<uint, byte[]>>());
-    }
-
+    CanBuffer = new BusFrameBuffer(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized);
     CanControllers = new Dictionary<uint, ICanController>();
   }
 
@@ -251,41 +245,14 @@ public class SilKitCanManager
 #region data collection & processing
   public void FuncCanFrameHandler(IntPtr context, IntPtr controller, IntPtr frameEvent)
   {
-    // Use a last-is-best approach to store CAN frames with their CAN id
+    // CAN frames are events: keep every received frame in arrival order, also frames with the same CAN id
     var valueRef = (uint)context;
     var cFrameEvent = Marshal.PtrToStructure<CanFrameEvent>(frameEvent);
     var canFrame = Marshal.PtrToStructure<CanFrame>(cFrameEvent.frame);
     var bytes = _dc.SilKitCanFrameToLsCanTransmitOperation(canFrame);
 
-    var timeStamp = (_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized) ? 0L : cFrameEvent.timestampInNs;
-
     // data is processed in sim. step callback (OnSimulationStep)
-    lock (_canBufferLock)
-    {
-      if (CanBuffer.TryGetValue(timeStamp, out var refDict))
-      {
-        if (refDict.TryGetValue(valueRef, out var futureDict))
-        {
-          futureDict[canFrame.id] = bytes; // add or update can frame with this CAN id
-        }
-        else
-        {
-          var dict = new Dictionary<uint, byte[]>
-          {
-            { canFrame.id, bytes }
-          };
-          refDict[valueRef] = dict;
-        }
-      }
-      else
-      {
-        var dict = new Dictionary<uint, Dictionary<uint, byte[]>>
-        {
-          { valueRef, new Dictionary<uint, byte[]> { { canFrame.id, bytes } } }
-        };
-        CanBuffer.Add(timeStamp, dict);
-      }
-    }
+    CanBuffer.Add(cFrameEvent.timestampInNs, valueRef, bytes);
   }
 
   public void FuncCanFrameTransmitHandler(IntPtr context, IntPtr controller, IntPtr frameTransmitEvent)
@@ -301,37 +268,7 @@ public class SilKitCanManager
   public Dictionary<uint, List<byte[]>> RetrieveReceivedCanData(ulong currentTime)
   {
     // set all data that was received up to the current simulation time (~lastSimStep) of the FMU
-    var removeCounter = 0;
-    var valueUpdates = new Dictionary<uint, List<byte[]>>();
-    lock (_canBufferLock)
-    {
-      foreach (var (timeStamp, canData) in CanBuffer)
-      {
-        if (!(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized || timeStamp <= currentTime))
-        {
-          // no need to iterate future events
-          break;
-        }
-        foreach (var refFramePair in canData)
-        {
-          valueUpdates[refFramePair.Key] = new List<byte[]>();
-
-          foreach (var idDataPair in refFramePair.Value)
-          {
-            valueUpdates[refFramePair.Key].Add(idDataPair.Value);
-          }
-        }
-        removeCounter++;        
-      }
-
-      // remove all processed entries from the buffer
-      while (removeCounter-- > 0)
-      {
-        CanBuffer.RemoveAt(0);
-      }
-    }
-
-    return valueUpdates;
+    return CanBuffer.Retrieve(currentTime);
   }
 #endregion data collection & processing
 

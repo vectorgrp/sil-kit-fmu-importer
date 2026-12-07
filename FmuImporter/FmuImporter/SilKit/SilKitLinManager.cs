@@ -13,12 +13,11 @@ public class SilKitLinManager
 {
   private readonly SilKitEntity _silKitEntity;
   private readonly object _linControllersLock = new();
-  private readonly object _linBufferLock = new();
   private const byte silKitUnknownDataLength = 255; // SILKIT_LIN_UNKNOWN_DATA_LENGTH
   private Dictionary<uint /* vRefOut Tx_Data */, LinControllerContext> LinControllers { get; }
 
-  // buffered received LIN frame responses, keyed by timestamp -> vRefIn (Rx_Data) -> LIN id -> operation bytes
-  private SortedList<ulong /* timestamp */, Dictionary<uint /* vRefIn */, Dictionary<byte /* LIN id */, byte[]>>> LinBuffer { get; }
+  // buffered received LIN frame responses (operation bytes), per timestamp and vRefIn (Rx_Data), in arrival order
+  private BusFrameBuffer LinBuffer { get; }
 
   private sealed class LinControllerContext
   {
@@ -83,7 +82,7 @@ public class SilKitLinManager
   {
     _silKitEntity = null!;
     LinControllers = new Dictionary<uint, LinControllerContext>();
-    LinBuffer = new SortedList<ulong, Dictionary<uint, Dictionary<byte, byte[]>>>();
+    LinBuffer = new BusFrameBuffer();
   }
 
   public SilKitLinManager(SilKitEntity silKitEntity)
@@ -91,11 +90,7 @@ public class SilKitLinManager
     _silKitEntity = silKitEntity;
 
     LinControllers = new Dictionary<uint, LinControllerContext>();
-    LinBuffer = new SortedList<ulong, Dictionary<uint, Dictionary<byte, byte[]>>>();
-    if (_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized)
-    {
-      LinBuffer.Add(0, new Dictionary<uint, Dictionary<byte, byte[]>>());
-    }
+    LinBuffer = new BusFrameBuffer(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized);
   }
 
   #region service creation
@@ -487,70 +482,14 @@ public class SilKitLinManager
     }
     var operationBytes = CreateTransmitOperationBytes(linFrame);
 
-    var timeStamp = (_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized) ? 0UL : linFrameStatusEvent.timestamp;
-
-    lock (_linBufferLock)
-    {
-      if (LinBuffer.TryGetValue(timeStamp, out var refDict))
-      {
-        if (refDict.TryGetValue(vRefIn, out var idDict))
-        {
-          idDict[linFrame.id] = operationBytes; // last-is-best per LIN id
-        }
-        else
-        {
-          refDict[vRefIn] = new Dictionary<byte, byte[]> { { linFrame.id, operationBytes } };
-        }
-      }
-      else
-      {
-        var dict = new Dictionary<uint, Dictionary<byte, byte[]>>
-        {
-          { vRefIn, new Dictionary<byte, byte[]> { { linFrame.id, operationBytes } } }
-        };
-        LinBuffer.Add(timeStamp, dict);
-      }
-    }
+    // LIN frames are events: keep every received frame in arrival order, also frames with the same LIN id
+    LinBuffer.Add(linFrameStatusEvent.timestamp, vRefIn, operationBytes);
   }
 
   public Dictionary<uint, List<byte[]>> RetrieveReceivedLinData(ulong currentTime)
   {
     // set all data that was received up to the current simulation time (~lastSimStep) of the FMU
-    var removeCounter = 0;
-    var valueUpdates = new Dictionary<uint, List<byte[]>>();
-    lock (_linBufferLock)
-    {
-      foreach (var (timeStamp, linData) in LinBuffer)
-      {
-        if (!(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized || timeStamp <= currentTime))
-        {
-          // no need to iterate future events
-          break;
-        }
-        foreach (var refFramePair in linData)
-        {
-          if (!valueUpdates.TryGetValue(refFramePair.Key, out var operationList))
-          {
-            operationList = new List<byte[]>();
-            valueUpdates[refFramePair.Key] = operationList;
-          }
-
-          foreach (var idDataPair in refFramePair.Value)
-          {
-            operationList.Add(idDataPair.Value);
-          }
-        }
-        removeCounter++;
-      }
-
-      // remove all processed entries from the buffer
-      while (removeCounter-- > 0)
-      {
-        LinBuffer.RemoveAt(0);
-      }
-    }
-
-    return valueUpdates;
+    return LinBuffer.Retrieve(currentTime);
   }
 
   private static byte[] CreateTransmitOperationBytes(LinFrame linFrame)

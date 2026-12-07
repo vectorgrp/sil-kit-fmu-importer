@@ -107,10 +107,14 @@ public class SilKitRpcManager
         }
         foreach (var vRefRpcEvent in rpcEvent)
         {
-          valueUpdates[vRefRpcEvent.Key] = new List<Tuple<ulong, byte[]?>>();
+          if (!valueUpdates.TryGetValue(vRefRpcEvent.Key, out var eventList))
+          {
+            eventList = new List<Tuple<ulong, byte[]?>>();
+            valueUpdates[vRefRpcEvent.Key] = eventList;
+          }
           foreach (var idDataPair in vRefRpcEvent.Value)
           {
-            valueUpdates[vRefRpcEvent.Key].Add(new Tuple<ulong, byte[]?>(idDataPair.Key, idDataPair.Value));
+            eventList.Add(new Tuple<ulong, byte[]?>(idDataPair.Key, idDataPair.Value));
           }
         }
         removeCounter++;

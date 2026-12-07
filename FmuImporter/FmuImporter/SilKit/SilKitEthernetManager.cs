@@ -13,10 +13,9 @@ public class SilKitEthernetManager
 {
   private readonly SilKitEntity _silKitEntity;
   private readonly DataConverter _dc;
-  private readonly object _ethBufferLock = new();
   private readonly object _ethControllersLock = new();
   private Dictionary<uint /* vRefOut Tx_Data*/, IEthernetController> EthControllers { get; }
-  private SortedList<ulong /* timestamp */, Dictionary<uint /* vRef */, List<byte[]>>> EthBuffer { get; }
+  private BusFrameBuffer EthBuffer { get; }
 
   // default ctor if no Ethernet traffic to manage
   public SilKitEthernetManager()
@@ -24,7 +23,7 @@ public class SilKitEthernetManager
     _silKitEntity = null!;
     _dc = null!;
     EthControllers = new Dictionary<uint, IEthernetController>();
-    EthBuffer = new SortedList<ulong, Dictionary<uint, List<byte[]>>>();
+    EthBuffer = new BusFrameBuffer();
   }
 
   public SilKitEthernetManager(SilKitEntity silKitEntity)
@@ -32,11 +31,7 @@ public class SilKitEthernetManager
     _silKitEntity = silKitEntity;
     _dc = new DataConverter();
 
-    EthBuffer = new SortedList<ulong, Dictionary<uint, List<byte[]>>>();
-    if (_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized)
-    {
-      EthBuffer.Add(0, new Dictionary<uint, List<byte[]>>());
-    }
+    EthBuffer = new BusFrameBuffer(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized);
 
     EthControllers = new Dictionary<uint, IEthernetController>();
   }
@@ -208,30 +203,14 @@ public class SilKitEthernetManager
   #region data collection & processing
   public void FuncEthernetFrameHandler(IntPtr context, IntPtr controller, IntPtr frameEvent)
   {
-    // Use a last-is-best approach for storage
+    // Ethernet frames are events: keep every received frame in arrival order
     var valueRef = (uint)context;
     var ethFrameEvent = Marshal.PtrToStructure<EthernetFrameEvent>(frameEvent);
     var ethFrame = Marshal.PtrToStructure<EthernetFrame>(ethFrameEvent.ethernetFrame);
     var bytes = _dc.SilKitEthernetFrameToLsEthernetTransmitOperation(ethFrame, _silKitEntity.Logger);
 
-    var timeStamp = (_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized) ? 0L : ethFrameEvent.timestampInNs;
-
     // data is processed in sim. step callback (OnSimulationStep)
-    lock (_ethBufferLock)
-    {
-      if (EthBuffer.TryGetValue(timeStamp, out var futureDict))
-      {
-        futureDict[valueRef].Add(bytes);
-      }
-      else
-      {
-        var dict = new Dictionary<uint, List<byte[]>>
-        {
-          { valueRef, new List<byte[]> { bytes } }
-        };
-        EthBuffer.Add(timeStamp, dict);
-      }
-    }
+    EthBuffer.Add(ethFrameEvent.timestampInNs, valueRef, bytes);
   }
 
   public void FuncEthernetFrameTransmitHandler(IntPtr context, IntPtr controller, IntPtr frameTransmitEvent)
@@ -246,37 +225,7 @@ public class SilKitEthernetManager
   public Dictionary<uint, List<byte[]>> RetrieveReceivedEthernetData(ulong currentTime)
   {
     // set all data that was received up to the current simulation time (~lastSimStep) of the FMU
-    var removeCounter = 0;
-    var valueUpdates = new Dictionary<uint, List<byte[]>>();
-    lock (_ethBufferLock)
-    {
-      foreach (var (timeStamp, ethData) in EthBuffer)
-      {
-        if (!(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized || timeStamp <= currentTime))
-        {
-          // no need to iterate future events
-          break;
-        }        
-        foreach (var refFramePair in ethData)
-        {
-          valueUpdates[refFramePair.Key] = new List<byte[]>();
-
-          foreach (var frame in refFramePair.Value)
-          {
-            valueUpdates[refFramePair.Key].Add(frame);
-          }
-        }
-        removeCounter++;
-      }
-
-      // remove all processed entries from the buffer
-      while (removeCounter-- > 0)
-      {
-        EthBuffer.RemoveAt(0);
-      }
-    }
-
-    return valueUpdates;
+    return EthBuffer.Retrieve(currentTime);
   }
   #endregion data collection & processing
 
