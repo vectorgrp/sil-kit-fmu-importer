@@ -4,6 +4,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Xml;
+using System.Xml.Linq;
 using System.Xml.Serialization;
 using Fmi.FmiModel.Internal;
 using Fmi3;
@@ -125,12 +126,68 @@ public class ModelLoader
     }
   }
 
-  private static string NormalizeModelDescriptionXml(string xml)
+  // Attributes of type xs:list in the FMI 2.0 schema (collection-backed in the generated classes)
+  private static readonly HashSet<string> Fmi2ListAttributes = new() { "dependencies", "dependenciesKind" };
+
+  // Attributes of type xs:list in the FMI 3.0 schema (collection-backed in the generated classes)
+  private static readonly HashSet<string> Fmi3ListAttributes =
+    new() { "start", "clocks", "dependencies", "dependenciesKind" };
+
+  // Dimension at start is a scalar (xs:unsignedLong), not a list: leave it to the deserializer, which rejects empty values
+  private static bool IsScalarDimensionStart(XAttribute attribute)
   {
-    // Normalize empty dependencies / dependenciesKind attributes (e.g. dependencies="")
-    // which some generated XML classes cannot handle for collection-backed attributes.
-    return xml.Replace(" dependencies=\"\"", string.Empty)
-              .Replace(" dependenciesKind=\"\"", string.Empty);
+    return attribute.Name.LocalName == "start" && attribute.Parent?.Name.LocalName == "Dimension";
+  }
+
+  // XML Schema whitespace (xs:list separators); other Unicode whitespace such as U+00A0 is not a separator
+  private static readonly char[] XmlWhitespace = { ' ', '\t', '\r', '\n' };
+
+  // Parses the model description once; XmlSerializer then reads the normalized in-memory tree.
+  private static XDocument ParseAndNormalizeModelDescription(string xml, FmiVersions fmiVersion)
+  {
+    var listAttributes = fmiVersion == FmiVersions.Fmi2 ? Fmi2ListAttributes : Fmi3ListAttributes;
+
+    // XmlSerializer splits xs:list attributes on every single whitespace character and fails on the resulting
+    // empty items. List items are separated by any amount of XML whitespace.
+    var doc = XDocument.Parse(xml, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+    foreach (var attribute in doc.Descendants().Attributes().ToList())
+    {
+      if (attribute.Name.Namespace != XNamespace.None || !listAttributes.Contains(attribute.Name.LocalName) ||
+          IsScalarDimensionStart(attribute))
+      {
+        continue;
+      }
+
+      var items = attribute.Value.Split(XmlWhitespace, StringSplitOptions.RemoveEmptyEntries);
+      if (items.Length == 0)
+      {
+        // Empty dependency and clock lists are valid; an empty start is left to the deserializer, which rejects it
+        if (attribute.Name.LocalName != "start")
+        {
+          attribute.Remove();
+        }
+
+        continue;
+      }
+
+      var collapsed = string.Join(' ', items);
+      if (collapsed != attribute.Value)
+      {
+        attribute.Value = collapsed;
+      }
+
+      // XmlSerializer splits on any Unicode whitespace: an item containing non-XML whitespace (e.g. U+00A0)
+      // would be split into several valid values instead of being rejected
+      if (items.Any(item => item.Any(char.IsWhiteSpace)))
+      {
+        throw new InvalidOperationException(
+          $"Invalid list value '{attribute.Value}' in attribute '{attribute.Name.LocalName}' at " +
+          $"({((IXmlLineInfo)attribute).LineNumber}, {((IXmlLineInfo)attribute).LinePosition}): " +
+          "list items must be separated by XML whitespace (space, tab, carriage return, line feed).");
+      }
+    }
+
+    return doc;
   }
 
   internal static ModelDescription LoadModelFromExtractedPath(
@@ -172,10 +229,10 @@ public class ModelLoader
     {
       case FmiVersions.Fmi2:
       {
-        var xml = NormalizeModelDescriptionXml(modelDescriptionXml);
-        using var stringReader = new StringReader(xml);
+        var doc = ParseAndNormalizeModelDescription(modelDescriptionXml, fmiVersion);
+        using var xmlReader = doc.CreateReader();
         var ser = new XmlSerializer(typeof(Fmi2.fmiModelDescription));
-        var fmiModelDescription = ser.Deserialize(stringReader) as Fmi2.fmiModelDescription;
+        var fmiModelDescription = ser.Deserialize(xmlReader) as Fmi2.fmiModelDescription;
         if (fmiModelDescription != null)
         {
           commonDescription = new ModelDescription(fmiModelDescription, logCallback);
@@ -185,10 +242,10 @@ public class ModelLoader
       }
       case FmiVersions.Fmi3:
       {
-        var xml = NormalizeModelDescriptionXml(modelDescriptionXml);
-        using var stringReader = new StringReader(xml);
+        var doc = ParseAndNormalizeModelDescription(modelDescriptionXml, fmiVersion);
+        using var xmlReader = doc.CreateReader();
         var ser = new XmlSerializer(typeof(fmiModelDescription));
-        var fmiModelDescription = ser.Deserialize(stringReader) as Fmi3.fmiModelDescription;
+        var fmiModelDescription = ser.Deserialize(xmlReader) as Fmi3.fmiModelDescription;
         if (fmiModelDescription != null)
         {
           commonDescription = new ModelDescription(fmiModelDescription, logCallback);

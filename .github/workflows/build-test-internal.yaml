@@ -33,6 +33,9 @@ jobs:
       run: dotnet build ./FmuImporter/BuildAll/BuildTests.csproj -v:m
     - name: Run Tests
       run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmuImporter.Tests.dll --results-directory ./FmuImporter/_testResults --logger:"html;LogFilePrefix=testResults;verbosity=detailed"
+    - name: Run FmiBridge Tests
+      if: success() || failure()
+      run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmiBridge.Tests.dll --results-directory ./FmuImporter/_testResults --logger:"html;LogFilePrefix=fmiBridgeTestResults;verbosity=detailed"
     - name: Run vCDL Exporter Tests
       if: success() || failure()
       run: dotnet test ./VcdlExporter/_build/crossplatform-x64-Release/VcdlExporter.Tests.dll --results-directory ./VcdlExporter/_testResults --logger:"html;LogFilePrefix=testResults;verbosity=detailed"
@@ -94,6 +97,9 @@ jobs:
       run: dotnet build ./FmuImporter/BuildAll/BuildTests.csproj -v:m --no-restore -p:RestoreDuringBuild=false -p:Restore=false
     - name: Run Tests
       run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmuImporter.Tests.dll --results-directory ./FmuImporter/_testResults --logger:"html;LogFilePrefix=testResults;verbosity=detailed"
+    - name: Run FmiBridge Tests
+      if: success() || failure()
+      run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmiBridge.Tests.dll --results-directory ./FmuImporter/_testResults --logger:"html;LogFilePrefix=fmiBridgeTestResults;verbosity=detailed"
     - name: Run vCDL Exporter Tests
       if: success() || failure()
       run: dotnet test ./VcdlExporter/_build/crossplatform-x64-Release/VcdlExporter.Tests.dll --results-directory ./VcdlExporter/_testResults --logger:"html;LogFilePrefix=testResults;verbosity=detailed"

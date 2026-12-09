@@ -21,6 +21,9 @@ jobs:
       run: dotnet build ./FmuImporter/BuildAll/BuildTests.csproj -v:m
     - name: Run Tests
       run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmuImporter.Tests.dll
+    - name: Run FmiBridge Tests
+      if: success() || failure()
+      run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmiBridge.Tests.dll
     - name: Run vCDL Exporter Tests
       if: success() || failure()
       run: dotnet test ./VcdlExporter/_build/crossplatform-x64-Release/VcdlExporter.Tests.dll
@@ -59,6 +62,9 @@ jobs:
       run: dotnet build ./FmuImporter/BuildAll/BuildTests.csproj -v:m
     - name: Run Tests
       run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmuImporter.Tests.dll
+    - name: Run FmiBridge Tests
+      if: success() || failure()
+      run: dotnet test ./FmuImporter/_build/crossplatform-x64-Release/FmiBridge.Tests.dll
     - name: Run vCDL Exporter Tests
       if: success() || failure()
       run: dotnet test ./VcdlExporter/_build/crossplatform-x64-Release/VcdlExporter.Tests.dll
