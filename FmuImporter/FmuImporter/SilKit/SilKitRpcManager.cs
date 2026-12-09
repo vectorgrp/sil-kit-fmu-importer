@@ -92,6 +92,27 @@ public class SilKitRpcManager
     }
   }
 
+  public bool HasPendingEvents(ulong currentTime)
+  {
+    lock (_eventBufferLock)
+    {
+      foreach (var (timeStamp, rpcEvent) in EventBuffer)
+      {
+        if (!(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized || timeStamp <= currentTime))
+        {
+          return false;
+        }
+
+        if (rpcEvent.Values.Any(events => events.Count > 0))
+        {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
   public Dictionary<uint, List<Tuple<ulong, byte[]?>>> RetrieveEvents(ulong currentTime)
   {
     var removeCounter = 0;

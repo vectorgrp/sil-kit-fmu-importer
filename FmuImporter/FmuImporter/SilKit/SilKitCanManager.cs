@@ -265,6 +265,11 @@ public class SilKitCanManager
       ", timestamp: " + canFrameTransmitEvent.timestampInNs);
   }
 
+  public bool HasPendingCanData(ulong currentTime)
+  {
+    return CanBuffer.HasFramesUpTo(currentTime);
+  }
+
   public Dictionary<uint, List<byte[]>> RetrieveReceivedCanData(ulong currentTime)
   {
     // set all data that was received up to the current simulation time (~lastSimStep) of the FMU

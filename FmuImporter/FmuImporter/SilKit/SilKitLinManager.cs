@@ -486,6 +486,11 @@ public class SilKitLinManager
     LinBuffer.Add(linFrameStatusEvent.timestamp, vRefIn, operationBytes);
   }
 
+  public bool HasPendingLinData(ulong currentTime)
+  {
+    return LinBuffer.HasFramesUpTo(currentTime);
+  }
+
   public Dictionary<uint, List<byte[]>> RetrieveReceivedLinData(ulong currentTime)
   {
     // set all data that was received up to the current simulation time (~lastSimStep) of the FMU

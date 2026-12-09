@@ -189,6 +189,36 @@ public void ClearDataUpTo(double pointInTime, params DataCategory[] categories)
   }
 
   /// <summary>
+  ///   Check whether data of the given categories was received up to a specific point in time.
+  ///   The buffers are not modified.
+  /// </summary>
+  /// <param name="currentTime">The time (included) up to which the data will be looked up.</param>
+  /// <param name="categories">The data categories to look up.</param>
+  public bool HasDataUpTo(ulong currentTime, params DataCategory[] categories)
+  {
+    lock (_dataBuffersLock)
+    {
+      foreach (var category in categories)
+      {
+        foreach (var timeDataPair in DataBuffers[category])
+        {
+          if (!(_silKitEntity.TimeSyncMode == TimeSyncModes.Unsynchronized || timeDataPair.Key <= currentTime))
+          {
+            break;
+          }
+
+          if (timeDataPair.Value.Count > 0)
+          {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /// <summary>
   ///   Look up active clocks up to a specific point in time without modifying the buffer.
   ///   A clock is considered active if its first byte is non-zero.
   /// </summary>

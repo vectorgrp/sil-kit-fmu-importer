@@ -48,6 +48,31 @@ public class BusFrameBuffer
   }
 
   /// <summary>
+  ///   Returns true if at least one frame with a timestamp up to <paramref name="currentTime" /> (any frame if
+  ///   timestamps are ignored) is buffered. The buffer is not modified.
+  /// </summary>
+  public bool HasFramesUpTo(ulong currentTime)
+  {
+    lock (_lock)
+    {
+      foreach (var (timeStamp, refDict) in _buffer)
+      {
+        if (!_ignoreTimestamps && timeStamp > currentTime)
+        {
+          return false;
+        }
+
+        if (refDict.Values.Any(frames => frames.Count > 0))
+        {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /// <summary>
   ///   Removes and returns all frames with a timestamp up to <paramref name="currentTime" /> (all frames if
   ///   timestamps are ignored), per value reference, ordered by timestamp and then by arrival.
   /// </summary>

@@ -222,6 +222,11 @@ public class SilKitEthernetManager
       ", timestamp: " + ethFrameTransmitEvent.timestampInNs);
   }
 
+  public bool HasPendingEthernetData(ulong currentTime)
+  {
+    return EthBuffer.HasFramesUpTo(currentTime);
+  }
+
   public Dictionary<uint, List<byte[]>> RetrieveReceivedEthernetData(ulong currentTime)
   {
     // set all data that was received up to the current simulation time (~lastSimStep) of the FMU

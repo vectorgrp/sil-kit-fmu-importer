@@ -690,10 +690,10 @@ public class FmuImporter
     }
   }
 
-  private void RecordClocksAndClockedVariables(HashSet<long>? savedActiveInputClocks = null)
+  private void RecordClocksAndClockedVariables()
   {
     // retrieve and publish clock and clocked variable data
-    var activeInputClocks = savedActiveInputClocks ?? SilKitDataManager.LookupActiveClocks(_lastSimStep!.Value);
+    var activeInputClocks = SilKitDataManager.LookupActiveClocks(_lastSimStep!.Value);
     var outputClocks = FmuDataManager.GetClocks(activeInputClocks); // can be clocked by input clocks
 
     var activeOutputClocks = outputClocks.Where(clock => clock.Item2[0] != 0).Select(clock => clock.Item1).ToHashSet();
@@ -746,6 +746,17 @@ public class FmuImporter
         new IntPtr(clockValueRef),
         DataCategory.InputTxClock);
     }
+  }
+
+  private bool HasPendingEventModeInputs()
+  {
+    var now = _lastSimStep!.Value;
+    return SilKitDataManager.HasDataUpTo(now, DataCategory.Clock, DataCategory.ClockedVariable, DataCategory.ClockedStructure) ||
+           SilKitCanManager.HasPendingCanData(now) ||
+           SilKitEthernetManager.HasPendingEthernetData(now) ||
+           SilKitLinManager.HasPendingLinData(now) ||
+           SilKitRpcClientManager.HasPendingEvents(now) ||
+           SilKitRpcServerManager.HasPendingEvents(now);
   }
 
   private bool HasPendingInputTxClocks()
@@ -971,13 +982,35 @@ public class FmuImporter
 
     SilKitDataManager.ClearDataUpTo(_lastSimStep!.Value, DataCategory.Variable, DataCategory.Structure);
 
-    // save active input clocks before clearing - event mode needs this information after DoStep
-    HashSet<long>? preStepActiveInputClocks = null;
-
-    if (FmuEntity.ModelDescription.CoSimulation.hasEventMode)
+    // apply clocks, clocked inputs and bus / RPC events received up to the current simulation time in Event Mode
+    // before the step; skipped if nothing is pending
+    if (FmuEntity.ModelDescription.CoSimulation.hasEventMode && HasPendingEventModeInputs())
     {
+      FmuEntity.EnterEventMode();
       ApplyClocksAndClockedInputs();
-      preStepActiveInputClocks = SilKitDataManager.LookupActiveClocks(_lastSimStep!.Value);
+
+      RecordClocksAndClockedVariables();
+
+      // some FMUs only process the applied clocks and clocked inputs during UpdateDiscreteStates
+      do
+      {
+        FmuEntity.UpdateDiscreteStates(out discreteStatesNeedUpdate, out terminateRequested);
+
+        // publish the clocks and clocked variables (incl. bus frames and RPC operations) raised by the FMU
+        RecordClocksAndClockedVariables();
+
+        if (terminateRequested)
+        {
+          SilKitCanManager.StopCanControllers();
+          SilKitEthernetManager.DeactivateEthernetControllers();
+          FmuEntity.Terminate();
+          ExitFmuImporter();
+          return;
+        }
+      } while (discreteStatesNeedUpdate);
+
+      FmuEntity.EnterStepMode();
+
       SilKitDataManager.ClearDataUpTo(_lastSimStep!.Value, DataCategory.Clock, DataCategory.ClockedVariable, DataCategory.ClockedStructure);
     }
 
@@ -1020,7 +1053,7 @@ public class FmuImporter
 
       // enter the Event Mode if requested by the FMU or if input Tx clocks must be activated
       if (FmuEntity.ModelDescription.CoSimulation.hasEventMode &&
-          (eventEncountered || HasPendingInputTxClocks()) &&
+          (eventEncountered || HasPendingInputTxClocks() || HasPendingEventModeInputs()) &&
           (FmuEntity.Binding.CurrentState != InternalFmuStates.Terminated))
       {
         FmuEntity.EnterEventMode();
@@ -1037,17 +1070,13 @@ public class FmuImporter
         ApplyClocksAndClockedInputs();
         ApplyInputTxClocks();
 
-        RecordClocksAndClockedVariables(preStepActiveInputClocks);
+        RecordClocksAndClockedVariables();
 
         do
         {
           FmuEntity.UpdateDiscreteStates(out discreteStatesNeedUpdate, out terminateRequested);
 
-          RecordClocksAndClockedVariables(preStepActiveInputClocks);
-          if (preStepActiveInputClocks != null)
-          {
-            preStepActiveInputClocks = null;
-          }
+          RecordClocksAndClockedVariables();
           // clear internal buffer after setting and getting values
           SilKitDataManager.ClearDataUpTo(_lastSimStep!.Value, 
             DataCategory.Clock, DataCategory.ClockedVariable, DataCategory.ClockedStructure);
