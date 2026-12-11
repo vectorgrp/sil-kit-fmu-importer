@@ -241,6 +241,23 @@ public class LifecycleService : ILifecycleService
     [In] IntPtr lifecycleService,
     [MarshalAs(UnmanagedType.LPStr)] string reason);
 
+  public Participant.ParticipantStates State()
+  {
+    Helpers.ProcessReturnCode(
+      (Helpers.SilKit_ReturnCodes)SilKit_LifecycleService_State(out var state, LifecycleServicePtr));
+    return (Participant.ParticipantStates)state;
+  }
+
+  /*
+      SilKit_LifecycleService_State(
+          SilKit_ParticipantState* outParticipantState,
+          SilKit_LifecycleService* lifecycleService);
+  */
+  [DllImport("SilKit", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
+  private static extern int SilKit_LifecycleService_State(
+    [Out] out short outParticipantState,
+    [In] IntPtr lifecycleService);
+
 
   public void WaitForLifecycleToComplete()
   {

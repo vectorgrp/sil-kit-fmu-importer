@@ -10,6 +10,7 @@ using FmuImporter.Models.CommDescription;
 using FmuImporter.Models.Config;
 using FmuImporter.Models.Exceptions;
 using FmuImporter.SilKit;
+using SilKit;
 using SilKit.Services.Can;
 using SilKit.Services.Ethernet;
 using SilKit.Services.Lin;
@@ -59,6 +60,9 @@ public class FmuImporter
   // Runs all FMU calls on one thread (some FMUs are thread-affine); null in legacy thread mode
   private readonly FmuExecutionThread? _fmuExecutionThread;
 
+  // Set by RequestStop (e.g., Ctrl+C), which may be called from any thread
+  private readonly object _stopRequestLock = new();
+  private bool _stopRequested;
 
   public FmuImporter(
     string fmuPath,
@@ -70,7 +74,8 @@ public class FmuImporter
     TimeSyncModes timeSyncMode,
     bool usePersistedFmu,
     bool useClockPubSubElements,
-    bool legacyThreadMode)
+    bool legacyThreadMode,
+    Func<bool>? isStopRequested = null)
   {
     AppDomain.CurrentDomain.UnhandledException +=
       (sender, e) =>
@@ -195,6 +200,33 @@ public class FmuImporter
       ExitFmuImporter();
       _fmuExecutionThread?.Dispose();
       throw;
+    }
+
+    if (isStopRequested?.Invoke() == true)
+    {
+      // A stop was requested while the FMU was loading: do not join the SIL Kit simulation
+      FmuEntity_OnFmuLogToConsole(LogSeverity.Information, "A stop was requested. The FMU Importer exits.");
+      try
+      {
+        RunOnFmuThread(
+          () =>
+          {
+            try
+            {
+              TerminateFmuIfInitialized();
+            }
+            finally
+            {
+              FmuEntity.Dispose();
+            }
+          });
+      }
+      finally
+      {
+        _fmuExecutionThread?.Dispose();
+      }
+
+      throw new StopRequestedException();
     }
 
     try
@@ -829,10 +861,22 @@ public class FmuImporter
                        : Helpers.Helpers.DefaultSimStepDuration;
     }
 
+    var startSkipped = false;
     try
     {
-      SilKitEntity.StartSimulation(OnSimulationStepWrapper, stepDuration);
-      CurrentSilKitStatus = SilKitStatus.LifecycleStarted;
+      // StartLifecycle does not block; the lock ensures that RequestStop either prevents the start or sees it
+      lock (_stopRequestLock)
+      {
+        if (_stopRequested)
+        {
+          SilKitEntity.Logger.Log(LogLevel.Info, "The simulation is not started because a stop was requested.");
+          startSkipped = true;
+          return;
+        }
+
+        SilKitEntity.StartSimulation(OnSimulationStepWrapper, stepDuration);
+        CurrentSilKitStatus = SilKitStatus.LifecycleStarted;
+      }
 
       SilKitEntity.WaitForLifecycleToComplete();
       CurrentSilKitStatus = SilKitStatus.ShutDown;
@@ -849,7 +893,7 @@ public class FmuImporter
     finally
     {
       ExitFmuImporter();
-      if (CurrentSilKitStatus != SilKitStatus.ShutDown)
+      if (CurrentSilKitStatus != SilKitStatus.ShutDown && !startSkipped)
       {
         SilKitEntity.WaitForLifecycleToComplete();
       }
@@ -1154,6 +1198,154 @@ public class FmuImporter
     return _fmuExecutionThread != null ? _fmuExecutionThread.Invoke(func) : func();
   }
 
+  /// <returns>
+  ///   false if the SIL Kit lifecycle was started but the simulation is not running yet
+  /// </returns>
+  public bool RequestStop(string reason)
+  {
+    lock (_stopRequestLock)
+    {
+      _stopRequested = true;
+      if (CurrentSilKitStatus != SilKitStatus.LifecycleStarted)
+      {
+        // not started yet (StartSimulation will not start it) or already stopped
+        SilKitEntity.Logger.Log(LogLevel.Info, reason);
+        return true;
+      }
+    }
+
+    Participant.ParticipantStates state;
+    try
+    {
+      state = SilKitEntity.GetLifecycleState();
+    }
+    catch (Exception e)
+    {
+      SilKitEntity.Logger.Log(LogLevel.Warn, $"{reason} Failed to retrieve the SIL Kit lifecycle state: {e.Message}");
+      SilKitEntity.Logger.Log(LogLevel.Debug, e.ToString());
+      // see the default case below
+      SilKitEntity.StopRealTimeStepping();
+      return false;
+    }
+
+    switch (state)
+    {
+      case Participant.ParticipantStates.Running:
+      case Participant.ParticipantStates.Paused:
+      case Participant.ParticipantStates.Error: // SIL Kit shuts a participant in the error state down
+        SilKitEntity.Logger.Log(LogLevel.Info, $"{reason} Stopping the simulation.");
+        try
+        {
+          SilKitEntity.StopSimulation(reason);
+        }
+        catch (Exception e)
+        {
+          SilKitEntity.Logger.Log(LogLevel.Warn, $"Failed to stop the simulation: {e.Message}");
+          SilKitEntity.Logger.Log(LogLevel.Debug, e.ToString());
+          if (!IsLifecycleEnding())
+          {
+            // the simulation is still running: the caller must take the fallback, which needs the step loop ended
+            SilKitEntity.StopRealTimeStepping();
+            return false;
+          }
+
+          // the simulation stopped on its own in the meantime
+        }
+
+        return true;
+      case Participant.ParticipantStates.Stopping:
+      case Participant.ParticipantStates.Stopped:
+      case Participant.ParticipantStates.ShuttingDown:
+      case Participant.ParticipantStates.Shutdown:
+      case Participant.ParticipantStates.Aborting:
+        // the simulation already stops
+        SilKitEntity.Logger.Log(LogLevel.Info, reason);
+        return true;
+      default:
+        // In unsynchronized mode, the starting handler may already have started (or may still start) the real-time
+        // step loop on the FMU thread before the participant reaches Running: end it so that TerminateFmu can run
+        SilKitEntity.StopRealTimeStepping();
+        return false;
+    }
+  }
+
+  private bool IsLifecycleEnding()
+  {
+    try
+    {
+      return SilKitEntity.GetLifecycleState() is Participant.ParticipantStates.Stopping
+               or Participant.ParticipantStates.Stopped
+               or Participant.ParticipantStates.ShuttingDown
+               or Participant.ParticipantStates.Shutdown
+               or Participant.ParticipantStates.Aborting;
+    }
+    catch (Exception e)
+    {
+      SilKitEntity.Logger.Log(LogLevel.Debug, $"Failed to retrieve the SIL Kit lifecycle state: {e}");
+      return false;
+    }
+  }
+
+  /// <summary>
+  ///   Terminates and frees the FMU without stopping the SIL Kit lifecycle.
+  ///   Used before exiting the process if the simulation could not be stopped,
+  ///   so that the FMU is not left instantiated when the process exits.
+  /// </summary>
+  public void TerminateFmu()
+  {
+    // In legacy thread mode, a real-time step may still be running on a thread-pool thread
+    SilKitEntity.StopRealTimeSteppingAndWait();
+
+    // Check and act in one FMU thread call, so that this does not race with ExitFmuImporter on the main thread
+    RunOnFmuThread(
+      () =>
+      {
+        try
+        {
+          TerminateFmuIfInitialized();
+        }
+        finally
+        {
+          FmuEntity.Dispose();
+        }
+      });
+  }
+
+  // Must run on the FMU thread (see RunOnFmuThread) so that the state check and Terminate are not interleaved with
+  // another termination
+  private void TerminateFmuIfInitialized()
+  {
+    if ((FmuEntity.CurrentFmuSuperState == FmuEntity.FmuSuperStates.Initialized) &&
+        !(FmuEntity.Binding.CurrentState is
+            InternalFmuStates.TerminatedWithError or InternalFmuStates.Terminated or InternalFmuStates.Freed))
+    {
+      // The SIL Kit managers do not exist yet if the FMU Importer failed to join the simulation.
+      // A failure there must not prevent the FMU termination.
+      try
+      {
+        SilKitCanManager?.StopCanControllers();
+      }
+      catch (Exception e)
+      {
+        SilKitEntity.Logger.Log(LogLevel.Warn, $"Failed to stop the CAN controllers: {e.Message}");
+        SilKitEntity.Logger.Log(LogLevel.Debug, e.ToString());
+      }
+
+      try
+      {
+        SilKitEthernetManager?.DeactivateEthernetControllers();
+      }
+      catch (Exception e)
+      {
+        SilKitEntity.Logger.Log(LogLevel.Warn, $"Failed to deactivate the Ethernet controllers: {e.Message}");
+        SilKitEntity.Logger.Log(LogLevel.Debug, e.ToString());
+      }
+
+      FmuEntity.Terminate();
+      // FreeInstance will be called by the dispose pattern
+    }
+  }
+
   public void ExitFmuImporter()
   {
     if (FmuEntity == null)
@@ -1161,16 +1353,14 @@ public class FmuImporter
       return;
     }
 
-    if ((FmuEntity.CurrentFmuSuperState == FmuEntity.FmuSuperStates.Initialized) &&
-        !(FmuEntity.Binding.CurrentState is
-            InternalFmuStates.TerminatedWithError or InternalFmuStates.Terminated or InternalFmuStates.Freed))
+    // In legacy thread mode, a real-time step may still be running on a thread-pool thread.
+    // Before the SIL Kit initialization, SilKitEntity may be null and the step loop cannot run.
+    if (CurrentSilKitStatus != SilKitStatus.Uninitialized)
     {
-      // The SIL Kit managers do not exist yet if the FMU Importer failed to join the simulation
-      SilKitCanManager?.StopCanControllers();
-      SilKitEthernetManager?.DeactivateEthernetControllers();
-      RunOnFmuThread(() => FmuEntity.Terminate());
-      // FreeInstance will be called by the dispose pattern
+      SilKitEntity.StopRealTimeSteppingAndWait();
     }
+
+    RunOnFmuThread(TerminateFmuIfInitialized);
 
     switch (CurrentSilKitStatus)
     {

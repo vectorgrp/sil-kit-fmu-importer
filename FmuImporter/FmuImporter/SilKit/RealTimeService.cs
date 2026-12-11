@@ -14,7 +14,17 @@ public class RealTimeService : ITimeSyncService
   private SimulationStepHandler? _stepHandler;
   private volatile bool _isRunning;
 
+  // Once stopped, the service does not start anymore (Stop may be called before the starting handler calls Start)
+  private readonly object _runStateLock = new();
+  private bool _isStopped;
+
   private ulong _targetSimTime;
+
+  // Legacy thread mode only: the step loop, so that a stop can wait for the step in progress
+  private Task? _legacyLoopTask;
+
+  // Legacy thread mode only: set on the thread that runs a step
+  [ThreadStatic] private static bool t_isInStep;
 
   public RealTimeService(FmuExecutionThread? fmuExecutionThread)
   {
@@ -34,19 +44,29 @@ public class RealTimeService : ITimeSyncService
       throw new Exception("Must call SetSimulationStepHandler before starting.");
     }
 
-    _isRunning = true;
-
-    if (_fmuExecutionThread == null)
+    lock (_runStateLock)
     {
-      // Legacy thread mode: each step runs on a thread-pool thread
-      return Task.Run(
-        async () =>
-        {
-          while (_isRunning)
+      if (_isStopped)
+      {
+        return Task.CompletedTask;
+      }
+
+      _isRunning = true;
+
+      if (_fmuExecutionThread == null)
+      {
+        // Legacy thread mode: each step runs on a thread-pool thread.
+        // Assigned under the lock so that WaitForStepsToEnd sees the task once the loop may run.
+        _legacyLoopTask = Task.Run(
+          async () =>
           {
-            await DoStep();
-          }
-        });
+            while (_isRunning)
+            {
+              await DoStep();
+            }
+          });
+        return _legacyLoopTask;
+      }
     }
 
     // Default: the whole step loop runs on the FMU thread
@@ -63,7 +83,41 @@ public class RealTimeService : ITimeSyncService
 
   public void Stop()
   {
-    _isRunning = false;
+    lock (_runStateLock)
+    {
+      _isStopped = true;
+      _isRunning = false;
+    }
+  }
+
+  /// <summary>
+  ///   Stops the step loop and, in legacy thread mode, waits for the step in progress to end, so that the FMU can be
+  ///   terminated and freed afterwards. In the default mode, the steps run on the FMU thread, which already serializes
+  ///   them with the FMU teardown. Does not wait if called from a step.
+  /// </summary>
+  public void StopAndWaitForStepsToEnd()
+  {
+    Task? loopTask;
+    lock (_runStateLock)
+    {
+      _isStopped = true;
+      _isRunning = false;
+      loopTask = _legacyLoopTask;
+    }
+
+    if (loopTask == null || t_isInStep)
+    {
+      return;
+    }
+
+    try
+    {
+      loopTask.Wait();
+    }
+    catch (AggregateException)
+    {
+      // a failing step is already handled by the continuation in SilKitEntity
+    }
   }
 
   private async Task DoStep()
@@ -71,8 +125,16 @@ public class RealTimeService : ITimeSyncService
     await Task.Run(
       () =>
       {
-        _stepHandler!.Invoke(_targetSimTime, _stepSize);
-        _targetSimTime += _stepSize;
+        t_isInStep = true;
+        try
+        {
+          _stepHandler!.Invoke(_targetSimTime, _stepSize);
+          _targetSimTime += _stepSize;
+        }
+        finally
+        {
+          t_isInStep = false;
+        }
       });
   }
 }

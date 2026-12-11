@@ -5,6 +5,8 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using Fmi;
 using Fmi.FmiModel;
 using FmuImporter.SilKit;
 using SilKit.Services.Orchestration;
@@ -206,6 +208,77 @@ internal class Program
             }
           }
 
+          // Ctrl+C (SIGINT) and SIGTERM stop the simulation gracefully: the SIL Kit lifecycle is stopped and the FMU
+          // is terminated and freed
+          var signalLock = new object();
+          var signalCount = 0;
+          var activeSignalHandlers = 0;
+          string? earlyStopReason = null; // stop requested while the FMU was being loaded
+          FmuImporter? runningInstance = null;
+          var simulationFinished = false;
+
+          void OnTerminationSignal(PosixSignalContext context)
+          {
+            context.Cancel = true;
+            var reason = (context.Signal == PosixSignal.SIGINT) ? "Received Ctrl+C." : "Received SIGTERM.";
+
+            FmuImporter? target;
+            lock (signalLock)
+            {
+              signalCount++;
+              if (signalCount > 1)
+              {
+                ExitImmediately("Received a second stop request.");
+              }
+
+              if (simulationFinished)
+              {
+                // the FMU Importer is already exiting
+                return;
+              }
+
+              target = runningInstance;
+              if (target == null)
+              {
+                earlyStopReason = reason;
+                Helpers.Helpers.LogToConsole(
+                  LogSeverity.Information,
+                  $"{reason} The FMU Importer exits once the FMU is loaded. Press Ctrl+C again to exit immediately.");
+                return;
+              }
+
+              // the instance is not disposed while a handler uses it
+              activeSignalHandlers++;
+            }
+
+            try
+            {
+              if (!target.RequestStop(reason))
+              {
+                // SIL Kit cannot stop a simulation that is not running yet
+                // (e.g., the system controller did not start it): clean up the FMU and exit
+                target.TerminateFmu();
+                ExitImmediately("The simulation was not running.");
+              }
+            }
+            catch (Exception e)
+            {
+              Debug.WriteLine($"Failed to handle the stop request: {e}.");
+              ExitImmediately($"Failed to handle the stop request: {e.Message}.");
+            }
+            finally
+            {
+              lock (signalLock)
+              {
+                activeSignalHandlers--;
+                Monitor.PulseAll(signalLock);
+              }
+            }
+          }
+
+          using var sigIntRegistration = PosixSignalRegistration.Create(PosixSignal.SIGINT, OnTerminationSignal);
+          using var sigTermRegistration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnTerminationSignal);
+
           var instance = new FmuImporter(
             fmuPath,
             silKitConfigFile,
@@ -216,11 +289,48 @@ internal class Program
             parsedTimeSyncMode,
             usePersistedFmu,
             useClockPubSubElements,
-            legacyThreadMode
-            );
+            legacyThreadMode,
+            () =>
+            {
+              lock (signalLock)
+              {
+                return earlyStopReason != null;
+              }
+            });
 
-          instance.StartSimulation();
-          instance.Dispose();
+          lock (signalLock)
+          {
+            runningInstance = instance;
+            if (earlyStopReason != null)
+            {
+              // StartSimulation returns without starting the simulation
+              instance.RequestStop(earlyStopReason);
+            }
+          }
+
+          try
+          {
+            instance.StartSimulation();
+          }
+          finally
+          {
+            // also if StartSimulation throws: a signal handler may still be cleaning up the FMU
+            lock (signalLock)
+            {
+              runningInstance = null;
+              simulationFinished = true;
+              while (activeSignalHandlers > 0)
+              {
+                Monitor.Wait(signalLock);
+              }
+            }
+
+            instance.Dispose();
+          }
+        }
+        catch (StopRequestedException)
+        {
+          // a stop was requested while the FMU was loading; the FMU is already terminated and freed
         }
         catch (Exception e)
         {
@@ -248,6 +358,12 @@ internal class Program
         }
       });
     await rootCommand.InvokeAsync(args);
+  }
+
+  private static void ExitImmediately(string reason)
+  {
+    Helpers.Helpers.LogToConsole(LogSeverity.Warning, $"{reason} Exiting immediately.");
+    Process.GetCurrentProcess().Kill();
   }
 
   private static void PrintUnhandledException(object sender, UnhandledExceptionEventArgs e)

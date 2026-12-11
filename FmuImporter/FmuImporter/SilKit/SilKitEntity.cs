@@ -187,12 +187,41 @@ public class SilKitEntity : IDisposable
     _lifecycleService.WaitForLifecycleToComplete();
   }
 
+  public Participant.ParticipantStates GetLifecycleState()
+  {
+    return _lifecycleService.State();
+  }
+
   public void StopSimulation(string reason)
   {
     _lifecycleService.Stop(reason);
     if (TimeSyncMode == TimeSyncModes.Unsynchronized)
     {
       ((RealTimeService)_timeSyncService).Stop();
+    }
+  }
+
+  /// <summary>
+  ///   Ends the real-time step loop in unsynchronized mode without stopping the SIL Kit lifecycle.
+  ///   The loop does not start anymore afterwards. Does nothing in synchronized mode.
+  /// </summary>
+  public void StopRealTimeStepping()
+  {
+    if (TimeSyncMode == TimeSyncModes.Unsynchronized)
+    {
+      ((RealTimeService)_timeSyncService).Stop();
+    }
+  }
+
+  /// <summary>
+  ///   Ends the real-time step loop in unsynchronized mode and waits for the step in progress in legacy thread mode
+  ///   (see RealTimeService.StopAndWaitForStepsToEnd). Does nothing in synchronized mode.
+  /// </summary>
+  public void StopRealTimeSteppingAndWait()
+  {
+    if (TimeSyncMode == TimeSyncModes.Unsynchronized)
+    {
+      ((RealTimeService)_timeSyncService).StopAndWaitForStepsToEnd();
     }
   }
 

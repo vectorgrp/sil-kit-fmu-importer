@@ -225,6 +225,15 @@ The FMU Importer prints most of its logs on the `Info` level, but in case an err
 
 > Note: This persistence feature can also help you to mitigate issues with long FMU loading times. It can reduces the loading time because it does not need to decompress the FMU every time. It can also reduce the likelihood of additional security measures (e.g. anti virus software scans) because no new folder structure inside your default temp folder has to be created every time you import a FMU.
 
+The FMU Importer stops when the FMU's stop time is reached, when the FMU requests to terminate, or when the simulation is stopped by another participant.
+It can also be stopped by pressing Ctrl+C in its own console:
+* If the simulation is running, the FMU Importer stops its SIL Kit lifecycle (in synchronized mode, this stops the simulation for all participants), terminates the FMU and exits.
+* If the FMU is still being loaded, the FMU Importer exits once the FMU is loaded, without starting the simulation.
+* If the simulation did not start yet (e.g., the `sil-kit-system-controller` is not running), the FMU Importer terminates the FMU and exits immediately.
+* Pressing Ctrl+C a second time exits the FMU Importer immediately, without terminating the FMU.
+
+A graceful stop exits with the regular exit codes (see [Error Handling](#error-handling)). Exiting immediately kills the process, so its exit code is not one of the documented ones.
+
 ### **Example setup with a FMU exported by Vector vVIRTUALtarget**
 * Export the FMU with vVIRTUALtarget 9 or newer (refer to the tools help section `Functional Mock-up Unit` for further details).
 * Optionally create a CANoe configuration if you want to interact with the FMU.

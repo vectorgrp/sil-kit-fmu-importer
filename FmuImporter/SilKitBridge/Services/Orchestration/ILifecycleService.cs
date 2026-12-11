@@ -7,6 +7,7 @@ public interface ILifecycleService
 {
   public void StartLifecycle();
   public void Stop(string reason);
+  public Participant.ParticipantStates State();
   public void WaitForLifecycleToComplete();
 
   public ITimeSyncService CreateTimeSyncService();

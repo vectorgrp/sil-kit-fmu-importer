@@ -39,7 +39,8 @@ internal static class Helpers
     }
 
     var sb = errorBuilder!;
-    var nativeMsg = SilKit_GetLastErrorString();
+    // The string belongs to SIL Kit: copy it without freeing it
+    var nativeMsg = Marshal.PtrToStringAnsi(SilKit_GetLastErrorString());
     if (!string.IsNullOrWhiteSpace(nativeMsg))
     {
       sb.AppendLine("Provided error message: " + nativeMsg);
@@ -48,6 +49,8 @@ internal static class Helpers
     throw new SilKitReturnCodeException(statusCode, sb.ToString());
   }
 
+  // const char* SilKit_GetLastErrorString();
+  // Returns IntPtr: a string return type would make the marshaller free the native buffer, which SIL Kit owns
   [DllImport("SilKit", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
-  private static extern string SilKit_GetLastErrorString();
+  private static extern IntPtr SilKit_GetLastErrorString();
 }
