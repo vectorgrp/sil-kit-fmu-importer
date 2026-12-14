@@ -184,6 +184,15 @@ public class FmuImporter
         FmuEntity.ModelDescription.DefaultExperiment.StopTime = _fmuImporterConfig.StopTime;
       }
 
+      if (FmuEntity.ModelDescription.DefaultExperiment.StartTime != 0.0)
+      {
+        FmuEntity_OnFmuLogToConsole(
+          LogSeverity.Warning,
+          $"The startTime '{FmuEntity.ModelDescription.DefaultExperiment.StartTime}' of the FMU's DefaultExperiment " +
+          $"is ignored. The FMU Importer starts the FMU at time 0 to keep the FMU time aligned with the SIL Kit time.");
+        FmuEntity.ModelDescription.DefaultExperiment.StartTime = 0.0;
+      }
+
       // Initialize FMU (on the dedicated FMU thread, if any)
       RunOnFmuThread(() => FmuEntity.PrepareFmu(FmuConfigurationAction, FmuInitializationAction));
 

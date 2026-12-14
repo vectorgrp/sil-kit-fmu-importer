@@ -296,6 +296,10 @@ If the FMU's model description does not provide it, the FMU Importer uses the fo
 | `tolerance` | Not set: no tolerance is passed to the FMU                                                                |
 | `stepSize`  | Not set: the step size is determined as described above                                                   |
 
+The FMU time is aligned with the SIL Kit time: the FMU Importer always starts the FMU at time `0`.
+A `startTime` other than `0` in the FMU's `DefaultExperiment` is ignored and a warning is logged.
+The stop time (`stopTime` of the `DefaultExperiment` or `StopTime` in the FMU Importer configuration file) is therefore the simulation time at which the FMU Importer stops the simulation.
+
 The FMU Importer provides time synchronization modes that allows users to choose, how virtual time shall be handled by the FMU Importer:
 * `Synchronized` (default): The FMU Importer's simulation time will be synchronized with other SIL Kit participants through SIL Kit's _virtual time synchronization_.
   If active, it ensures that all data from previous points in virtual time were received before processing the next simulation step.
@@ -541,6 +545,7 @@ For instance, if you use Visual Studio Code with the Red Hat YAML extension, you
 | AlwaysUseStructuredNamingConvention   | Boolean        | Force usage of variable naming convention for automatic structure mapping (see [Variable Naming Convention in FMI and the FMU Importer](#variable-naming-convention-in-fmi-and-the-fmu-importer)). |
 | IgnoreUnmappedVariables               | Boolean        | Set to true to prevent synchronization of variables that are not listed in VariableMappings. |
 | StepSize                              | Integer        | Simulation step size in ns. Overrides step size provided by FMU (if available). |
+| StopTime                              | Double         | Simulation time in s at which the simulation stops. Overrides the `stopTime` of the `DefaultExperiment` in the FMU's model description (if available). |
 | Namespace                             | String         | Namespace for all SIL Kit publishers and subscribers (only used for disambiguation - do not use if not necessary). |
 | Instance                              | String         | Instance name for all SIL Kit publishers and subscribers (only used for disambiguation - do not use if not necessary). |
 
