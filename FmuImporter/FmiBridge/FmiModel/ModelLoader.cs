@@ -210,14 +210,32 @@ public class ModelLoader
   public static ModelDescription LoadModelFromFmu(string fmuPath, Action<LogSeverity, string> logCallback)
   {
     using var zip = ZipFile.OpenRead(fmuPath);
-    var zipEntry = zip.GetEntry("modelDescription.xml");
+    return LoadModelFromFmu(zip, logCallback);
+  }
+
+  // Reads the model description from an FMU archive that is already open.
+  // The caller keeps ownership of the archive and is responsible for disposing it.
+  public static ModelDescription LoadModelFromFmu(ZipArchive fmuArchive, Action<LogSeverity, string> logCallback)
+  {
+    var zipEntry = fmuArchive.GetEntry("modelDescription.xml");
     if (zipEntry == null)
     {
       throw new FileNotFoundException("ModelDescription.xml is missing.");
     }
 
-    using var reader = new StreamReader(zipEntry.Open());
-    return LoadModelFromXml(reader.ReadToEnd(), FindFmiVersion(fmuPath), logCallback);
+    string modelDescriptionXml;
+    using (var reader = new StreamReader(zipEntry.Open()))
+    {
+      modelDescriptionXml = reader.ReadToEnd();
+    }
+
+    FmiVersions fmiVersion;
+    using (var stringReader = new StringReader(modelDescriptionXml))
+    {
+      fmiVersion = FindFmiVersion(stringReader);
+    }
+
+    return LoadModelFromXml(modelDescriptionXml, fmiVersion, logCallback);
   }
 
   private static ModelDescription LoadModelFromXml(
@@ -284,7 +302,15 @@ public class ModelLoader
     string fmuPath, ModelDescription modelDescription, Action<LogSeverity, string> logCallback)
   {
     using var zip = ZipFile.OpenRead(fmuPath);
-    var zipEntry = zip.GetEntry(TerminalsAndIconsEntryPath);
+    return LoadTerminalsAndIconsFromFmu(zip, modelDescription, logCallback);
+  }
+
+  // Reads the terminals and icons (if any) from an FMU archive that is already open.
+  // The caller keeps ownership of the archive and is responsible for disposing it.
+  public static TerminalsAndIcons? LoadTerminalsAndIconsFromFmu(
+    ZipArchive fmuArchive, ModelDescription modelDescription, Action<LogSeverity, string> logCallback)
+  {
+    var zipEntry = fmuArchive.GetEntry(TerminalsAndIconsEntryPath);
     if (zipEntry == null)
     {
       return null;
@@ -308,39 +334,56 @@ public class ModelLoader
     return new TerminalsAndIcons(terminalsAndIcons, modelDescription, logCallback);
   }
 
+  // Accepts either the path to a modelDescription.xml file or the path to an FMU archive
   public static FmiVersions FindFmiVersion(string fmuPath)
   {
-    Stream stream;
-    ZipArchive? zip = null;
     if (Path.GetExtension(fmuPath) == ".xml")
     {
-      stream = File.Open(fmuPath, FileMode.Open);
+      using var fileStream = File.OpenRead(fmuPath);
+      return FindFmiVersion(fileStream);
     }
-    else
+
+    using var zip = ZipFile.OpenRead(fmuPath);
+    return FindFmiVersion(zip);
+  }
+
+  // Reads the FMI version from an FMU archive that is already open.
+  // The caller keeps ownership of the archive and is responsible for disposing it.
+  public static FmiVersions FindFmiVersion(ZipArchive fmuArchive)
+  {
+    var zipEntry = fmuArchive.GetEntry("modelDescription.xml");
+    if (zipEntry == null)
     {
-      zip = ZipFile.Open(fmuPath, ZipArchiveMode.Read);
-      var zipEntry = zip.GetEntry("modelDescription.xml");
-      if (zipEntry == null)
-      {
-        throw new NullReferenceException("FMU does not have a model description.");
-      }
-
-      stream = zipEntry.Open();
+      throw new NullReferenceException("FMU does not have a model description.");
     }
 
-    var doc = new XmlDocument();
-    doc.Load(stream);
+    using var entryStream = zipEntry.Open();
+    return FindFmiVersion(entryStream);
+  }
 
-    var root = doc.DocumentElement;
+  // Reads the FMI version from a stream containing a model description XML.
+  // The stream is not disposed.
+  public static FmiVersions FindFmiVersion(Stream modelDescriptionStream)
+  {
+    var doc = new XmlDocument();
+    doc.Load(modelDescriptionStream);
+    return ParseFmiVersion(doc);
+  }
+
+  private static FmiVersions FindFmiVersion(TextReader modelDescriptionReader)
+  {
+    var doc = new XmlDocument();
+    doc.Load(modelDescriptionReader);
+    return ParseFmiVersion(doc);
+  }
+
+  private static FmiVersions ParseFmiVersion(XmlDocument modelDescriptionDocument)
+  {
+    var root = modelDescriptionDocument.DocumentElement;
     var node = root?.SelectSingleNode("//fmiModelDescription");
     var attr = node?.Attributes?.GetNamedItem("fmiVersion");
-    var returnValue = attr?.Value;
 
-    stream.Close();
-    stream.Dispose();
-    zip?.Dispose();
-
-    switch (returnValue)
+    switch (attr?.Value)
     {
       case "2.0":
         return FmiVersions.Fmi2;

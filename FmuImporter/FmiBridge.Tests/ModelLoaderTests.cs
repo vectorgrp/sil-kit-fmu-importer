@@ -2,6 +2,7 @@
 // Copyright (c) Vector Informatik GmbH. All rights reserved.
 
 using System.IO.Compression;
+using System.Text;
 using Fmi;
 using Fmi.FmiModel;
 
@@ -46,17 +47,94 @@ public class ModelLoaderTests
   [SetUp]
   public void Setup()
   {
-    _tempDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+    _tempDirectory = Path.Combine(Path.GetTempPath(), "FmiBridgeTests_" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(_tempDirectory);
   }
 
   [TearDown]
   public void TearDown()
   {
-    Directory.Delete(_tempDirectory, recursive: true);
+    if (Directory.Exists(_tempDirectory))
+    {
+      Directory.Delete(_tempDirectory, recursive: true);
+    }
   }
 
-  private string CreateFmu(string modelDescriptionXml)
+  private static string ModelDescriptionXml(string fmiVersion)
+  {
+    return $"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<fmiModelDescription fmiVersion=\"{fmiVersion}\" modelName=\"Test\"/>\n";
+  }
+
+  private string CreateFmu(string fmiVersion)
+  {
+    var fmuPath = Path.Combine(_tempDirectory, "test.fmu");
+    using var zip = ZipFile.Open(fmuPath, ZipArchiveMode.Create);
+    var entry = zip.CreateEntry("modelDescription.xml");
+    using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+    writer.Write(ModelDescriptionXml(fmiVersion));
+    return fmuPath;
+  }
+
+  [TestCase("2.0", FmiVersions.Fmi2)]
+  [TestCase("3.0", FmiVersions.Fmi3)]
+  [TestCase("1.0", FmiVersions.Invalid)]
+  public void FindFmiVersion_FmuPath_ReturnsVersionAndReleasesFile(string versionString, FmiVersions expected)
+  {
+    var fmuPath = CreateFmu(versionString);
+
+    Assert.That(ModelLoader.FindFmiVersion(fmuPath), Is.EqualTo(expected));
+
+    // The archive must be disposed: on Windows a leaked handle would prevent deleting the file
+    Assert.That(() => File.Delete(fmuPath), Throws.Nothing);
+  }
+
+  [Test]
+  public void FindFmiVersion_XmlPath_ReturnsVersionAndReleasesFile()
+  {
+    var xmlPath = Path.Combine(_tempDirectory, "modelDescription.xml");
+    File.WriteAllText(xmlPath, ModelDescriptionXml("3.0"));
+
+    Assert.That(ModelLoader.FindFmiVersion(xmlPath), Is.EqualTo(FmiVersions.Fmi3));
+    Assert.That(() => File.Delete(xmlPath), Throws.Nothing);
+  }
+
+  [Test]
+  public void FindFmiVersion_OpenArchive_DoesNotDisposeArchive()
+  {
+    var fmuPath = CreateFmu("2.0");
+
+    using (var zip = ZipFile.OpenRead(fmuPath))
+    {
+      Assert.That(ModelLoader.FindFmiVersion(zip), Is.EqualTo(FmiVersions.Fmi2));
+      // The archive is still usable by the caller after the version lookup
+      Assert.That(ModelLoader.FindFmiVersion(zip), Is.EqualTo(FmiVersions.Fmi2));
+    }
+
+    Assert.That(() => File.Delete(fmuPath), Throws.Nothing);
+  }
+
+  [Test]
+  public void FindFmiVersion_ArchiveWithoutModelDescription_Throws()
+  {
+    var fmuPath = Path.Combine(_tempDirectory, "empty.fmu");
+    using (ZipFile.Open(fmuPath, ZipArchiveMode.Create))
+    {
+    }
+
+    Assert.That(() => ModelLoader.FindFmiVersion(fmuPath), Throws.InstanceOf<NullReferenceException>());
+    Assert.That(() => File.Delete(fmuPath), Throws.Nothing);
+  }
+
+  [Test]
+  public void FindFmiVersion_Stream_DoesNotDisposeStream()
+  {
+    using var stream = new MemoryStream(Encoding.UTF8.GetBytes(ModelDescriptionXml("3.0")));
+
+    Assert.That(ModelLoader.FindFmiVersion(stream), Is.EqualTo(FmiVersions.Fmi3));
+    Assert.That(stream.CanRead, Is.True);
+  }
+
+  private string CreateFmuFromModelDesc(string modelDescriptionXml)
   {
     var fmuPath = Path.Combine(_tempDirectory, "ListTest.fmu");
     using var zip = ZipFile.Open(fmuPath, ZipArchiveMode.Create);
@@ -72,7 +150,7 @@ public class ModelLoaderTests
   [Test]
   public void LoadModelFromFmu_ListAttributesWithArbitraryWhitespace_AreParsed()
   {
-    var fmuPath = CreateFmu(Fmi3ModelDescriptionXml);
+    var fmuPath = CreateFmuFromModelDesc(Fmi3ModelDescriptionXml);
 
     var modelDescription = ModelLoader.LoadModelFromFmu(fmuPath, IgnoreLog);
 
@@ -85,7 +163,7 @@ public class ModelLoaderTests
   public void LoadModelFromFmu_InvalidValue_ReportsOriginalLine()
   {
     var invalidXml = Fmi3ModelDescriptionXml.Replace("4.0 5.0\"", "4.0 x\"");
-    var fmuPath = CreateFmu(invalidXml);
+    var fmuPath = CreateFmuFromModelDesc(invalidXml);
 
     var ex = Assert.Throws<InvalidOperationException>(() => ModelLoader.LoadModelFromFmu(fmuPath, IgnoreLog));
 
@@ -98,7 +176,7 @@ public class ModelLoaderTests
   {
     // Dimension@start is a scalar, not a list: an empty value must not be dropped like an empty list
     var invalidXml = Fmi3ModelDescriptionXml.Replace("<Dimension start=\"3\"/>", "<Dimension start=\"\"/>");
-    var fmuPath = CreateFmu(invalidXml);
+    var fmuPath = CreateFmuFromModelDesc(invalidXml);
 
     Assert.Throws<InvalidOperationException>(() => ModelLoader.LoadModelFromFmu(fmuPath, IgnoreLog));
   }
@@ -111,7 +189,7 @@ public class ModelLoaderTests
     var invalidXml = Fmi3ModelDescriptionXml.Replace(
       "causality=\"structuralParameter\" variability=\"tunable\" start=\"3\"",
       $"causality=\"structuralParameter\" variability=\"tunable\" start=\"{start}\"");
-    var fmuPath = CreateFmu(invalidXml);
+    var fmuPath = CreateFmuFromModelDesc(invalidXml);
 
     Assert.Throws<InvalidOperationException>(() => ModelLoader.LoadModelFromFmu(fmuPath, IgnoreLog));
   }
@@ -121,7 +199,7 @@ public class ModelLoaderTests
   {
     // U+00A0 (no-break space) is not an xs:list separator: "1<U+00A0>2" must not be read as two values
     var invalidXml = Fmi3ModelDescriptionXml.Replace("start=\"  1\t 2  3  \"", $"start=\"1{(char)0xA0}2 3\"");
-    var fmuPath = CreateFmu(invalidXml);
+    var fmuPath = CreateFmuFromModelDesc(invalidXml);
 
     var ex = Assert.Throws<InvalidOperationException>(() => ModelLoader.LoadModelFromFmu(fmuPath, IgnoreLog));
 

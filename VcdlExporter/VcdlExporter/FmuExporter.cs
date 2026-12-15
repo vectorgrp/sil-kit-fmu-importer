@@ -59,12 +59,15 @@ public class FmuExporter : BaseExporter
     var interfaceSb = new StringBuilder();
     var objectsSb = new StringBuilder();
 
+    // Open the FMU archive once and reuse it for the FMI version, the model description and the .vCDL lookup
     if (!File.Exists(FmuPath))
     {
       throw new FileNotFoundException($"The FMU '{FmuPath}' does not exist.", FmuPath);
     }
 
-    var fmiVersion = ReadModelDescription(() => ModelLoader.FindFmiVersion(FmuPath));
+    using var fmuArchive = ReadModelDescription(() => ZipFile.OpenRead(FmuPath));
+
+    var fmiVersion = ReadModelDescription(() => ModelLoader.FindFmiVersion(fmuArchive));
     if (fmiVersion is not (FmiVersions.Fmi2 or FmiVersions.Fmi3))
     {
       throw new InvalidDataException("The FMU uses an unsupported FMU version.");
@@ -73,12 +76,11 @@ public class FmuExporter : BaseExporter
     _logger.LogDebug("Detected FMI version: {FmiVersion}", fmiVersion);
 
     // Only the model description is needed: the FMU binary is not loaded, so FMUs of any platform can be exported
-    var modelDescription = ReadModelDescription(() => ModelLoader.LoadModelFromFmu(FmuPath, FmiLogCallback));
+    var modelDescription = ReadModelDescription(() => ModelLoader.LoadModelFromFmu(fmuArchive, FmiLogCallback));
 
     // Check GenerationTool before parsing, if Vector vVIRTUALtarget FMU, copy-paste it instead of parsing
     if (modelDescription.GenerationTool == ModelDescription.GenerationTools.Vector_vVIRTUALtarget)
     {
-      using var fmuArchive = ZipFile.OpenRead(FmuPath);
       var vcdlEntry = FindVcdlEntry(fmuArchive);
       if (vcdlEntry != null)
       {
@@ -111,7 +113,7 @@ public class FmuExporter : BaseExporter
         ParseFmi2(modelDescription, interfaceSb, objectsSb);
         break;
       case FmiVersions.Fmi3:
-        var excludedValueRefs = GetTerminalValueReferences(modelDescription);
+        var excludedValueRefs = GetTerminalValueReferences(fmuArchive, modelDescription);
         ParseFmi3(modelDescription, interfaceSb, objectsSb, useClockPubSubElements, excludedValueRefs);
         break;
     }
@@ -158,12 +160,12 @@ public class FmuExporter : BaseExporter
   // Returns the value references of all variables that are part of a network (FMI-LS-BUS CAN, Ethernet, LIN) or
   // RPC terminal. These variables are not exported: network terminals are not represented by vCDL data members
   // and RPC terminals are currently not supported by the vCDL Exporter.
-  private HashSet<uint> GetTerminalValueReferences(ModelDescription modelDescription)
+  private HashSet<uint> GetTerminalValueReferences(ZipArchive fmuArchive, ModelDescription modelDescription)
   {
     TerminalsAndIcons? terminalsAndIcons;
     try
     {
-      terminalsAndIcons = ModelLoader.LoadTerminalsAndIconsFromFmu(FmuPath, modelDescription, FmiLogCallback);
+      terminalsAndIcons = ModelLoader.LoadTerminalsAndIconsFromFmu(fmuArchive, modelDescription, FmiLogCallback);
     }
     catch (Exception e)
     {
