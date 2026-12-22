@@ -18,7 +18,7 @@ internal class StructTypeConverter : IYamlTypeConverter
     return type == typeof(List<StructMemberInternal>);
   }
 
-  public object? ReadYaml(IParser parser, Type type)
+  public object? ReadYaml(IParser parser, Type type, ObjectDeserializer rootDeserializer)
   {
     if (!parser.TryConsume<SequenceStart>(out _))
     {
@@ -33,7 +33,7 @@ internal class StructTypeConverter : IYamlTypeConverter
     return structMemberList;
   }
 
-  public void WriteYaml(IEmitter emitter, object? value, Type type)
+  public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer serializer)
   {
     throw new NotSupportedException();
   }

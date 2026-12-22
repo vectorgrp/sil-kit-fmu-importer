@@ -18,7 +18,7 @@ internal class SubscriberTypeConverter : IYamlTypeConverter
     return type == typeof(List<SubscriberInternal>);
   }
 
-  public object? ReadYaml(IParser parser, Type type)
+  public object? ReadYaml(IParser parser, Type type, ObjectDeserializer rootDeserializer)
   {
     if (!parser.TryConsume<SequenceStart>(out _))
     {
@@ -33,7 +33,7 @@ internal class SubscriberTypeConverter : IYamlTypeConverter
     return subscriberList;
   }
 
-  public void WriteYaml(IEmitter emitter, object? value, Type type)
+  public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer serializer)
   {
     throw new NotSupportedException();
   }

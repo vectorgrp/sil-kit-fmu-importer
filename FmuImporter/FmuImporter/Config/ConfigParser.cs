@@ -25,11 +25,12 @@ public static class ConfigParser
       IParser reader,
       Type expectedType,
       Func<IParser, Type, object?> nestedObjectDeserializer,
-      out object? value)
+      out object? value,
+      ObjectDeserializer rootDeserializer)
     {
       try
       {
-        var success = _nodeDeserializer.Deserialize(reader, expectedType, nestedObjectDeserializer, out value);
+        var success = _nodeDeserializer.Deserialize(reader, expectedType, nestedObjectDeserializer, out value, rootDeserializer);
         if (success)
         {
           try
